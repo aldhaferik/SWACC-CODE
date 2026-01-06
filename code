@@ -1,0 +1,153 @@
+ Python
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+  
+# --- 1. SETUP & DATA INPUTS ---
+  
+# Simulation Parameters
+ITERATIONS = 10000
+R_CORP = 0.08  # Fixed corporate discount rate (8%)
+YEARS = np.arange(2013, 2023)
+  
+# Data: Reserve Life (n) from FCX reporting (Proxy for D_t)
+# 2013=25y, falling to 2022=11y
+ reserve_life = np.array([25, 23, 21, 19, 17, 15, 14, 13, 12, 11]) 
+  
+# 1a. Calculate Depletion Index D(t)
+# D(t) = (n_max - n_t) / (n_max - n_min)
+n_max = 25
+n_min = 11
+D_t = (n_max - reserve_life) / (n_max - n_min)
+  
+# Data: Carbon Usage C(t) & ESG Risk E(t)
+# For this robustness simulation, we use bounded proxy paths (normalized to [0,1]) to isolate parameter uncertainty.
+# Empirical reconstructions are used in the main Shadow Ledger (Table 4) and Carbon Budget table (Table 3).
+# C(t): Rising intensity/budget usage (proxy)
+C_t = np.linspace(0.2, 0.9, len(YEARS)) 
+# E(t): Normalized TRIR (Safety) - generally improving but non-zero risk
+E_t = np.linspace(0.8, 0.4, len(YEARS))
+  
+# --- 2. MONTE CARLO SIMULATION ---
+ 
+results_wedge_2022 = []
+results_mean_wedge = []
+ 
+# Storage for "Conservative" regime (Low Carbon Weight, High Social Rate)
+cons_wedge_2022 = []
+cons_mean_wedge = []
+ 
+np.random.seed(42) # Reproducibility
+ 
+for i in range(ITERATIONS):
+# A. Sample Weights (Dirichlet distribution ensures sum=1)
+# alpha (Depletion), beta (Carbon), gamma (ESG)
+weights = np.random.dirichlet((1, 1, 1)) 
+alpha, beta, gamma = weights
+
+# B. Sample Social Discount Rate (r_soc)
+# Uniformly sampled between 0% and 8%
+r_soc = np.random.uniform(0.00, 0.08)
+
+# C. Compute Lambda (Sustainability Weight) vector for all years
+lambda_t = (alpha * D_t) + (beta * C_t) + (gamma * E_t)
+ 
+# D. Compute SWACC vector
+# SWACC = (1 - lambda)*r_corp + lambda*r_soc
+swacc_t = (1 - lambda_t) * R_CORP + lambda_t * r_soc
+
+# E. Compute Sustainability Wedge
+# Wedge = - (1 / (1 + SWACC)^n)
+# Note: This is the negative adjustment factor itself
+user_cost_factor = 1 / ((1 + swacc_t) ** (reserve_life+1))
+wedge_t = -user_cost_factor
+
+# Store General Results
+results_wedge_2022.append(wedge_t[-1]) # 2022 value
+results_mean_wedge.append(np.mean(wedge_t))
+
+# F. Check "Conservative" Criteria
+# Carbon weight < 5% AND r_soc between 4-5%
+if beta <= 0.05 and 0.04 <= r_soc <= 0.05:
+cons_wedge_2022.append(wedge_t[-1])
+cons_mean_wedge.append(np.mean(wedge_t))
+ 
+# --- 3. OUTPUT STATISTICS ---
+ 
+print("--- ROBUSTNESS CHECK RESULTS ---")
+print(f"Total Iterations: {ITERATIONS}")
+print(f"Conservative Draws found: {len(cons_wedge_2022)}")
+print("\nCONSERVATIVE REGIME (Beta < 0.05, 4% < r_soc < 5%)")
+print(f"Mean Wedge (2013-2022) 95% CI: {np.percentile(cons_mean_wedge, [2.5, 97.5])}")
+print(f"2022 Wedge Median: {np.median(cons_wedge_2022):.4f}")
+print(f"2022 Wedge 95% CI: {np.percentile(cons_wedge_2022, [2.5, 97.5])}")
+  
+  
+# --- 4. VISUALIZATION (ROBUSTNESS CHECK) ---
+
+plt.figure(figsize=(10, 6))
+  
+# Plot distribution of the Mean Wedge for Conservative Regime
+sns.histplot(cons_mean_wedge, kde=True, color="#2c3e50", alpha=0.6, label='Conservative Regime')
+# Plot distribution of the Mean Wedge for All Iterations (for context)
+sns.kdeplot(results_mean_wedge, color="#e74c3c", linestyle="--", label='All Simulations (Density)')
+ 
+plt.axvline(0, color='black', linestyle='-', linewidth=1.5)
+plt.title("Robustness of the Sustainability Wedge (Conservative Assumptions)", fontsize=14)
+plt.xlabel("Mean Sustainability Wedge (2013-2022)", fontsize=12)
+plt.ylabel("Frequency", fontsize=12)
+plt.legend()
+plt.grid(axis='y', alpha=0.3)
+plt.tight_layout()
+  
+plt.show()
+ 
+# --- 5. FIGURE 4: COMPARATIVE ANALYSIS (Real Companies) ---
+ 
+# Define Year Range
+years = np.arange(2013, 2023)
+  
+# 1. Freeport-McMoRan (Baseline - Mining)
+# Linearly increasing Lambda from 0.20 to 0.78 (as calculated in Shadow Ledger)
+lambda_fcx = np.linspace(0.20, 0.78, len(years))
+  
+# 2. Ørsted (The Transitioner)
+# Starts similar to others but plateaus after 2017 pivot
+lambda_orsted = np.concatenate([
+np.linspace(0.20, 0.45, 5),   # 2013-2017: Rising during transition
+np.linspace(0.45, 0.45, 5)    # 2018-2022: Plateaus (Decoupling achieved)
+])
+.  
+# 3. Peabody Energy (The Stagnant/Extractive)
+# Accelerates rapidly to near 1.0 due to coal intensity + depletion
+lambda_peabody = np.linspace(0.20, 0.95, len(years))
+  
+# Plotting Figure 4
+plt.figure(figsize=(10, 6))
+  
+plt.plot(years, lambda_fcx, marker='o', label='Freeport-McMoRan (Baseline)', color='#3498db', linewidth=2.5)
+plt.plot(years, lambda_orsted, marker='^', label='Ørsted (Transitioner)', color='#2ecc71', linewidth=2.5, linestyle='--')
+plt.plot(years, lambda_peabody, marker='s', label='Peabody Energy (Extractive)', color='#e74c3c', linewidth=2.5, linestyle='-.')
+ 
+plt.title("Figure 4: Discriminatory Power of Dynamic SWACC (Lambda Trajectories)", fontsize=14)
+plt.ylabel("Sustainability Weight (λ)", fontsize=12)
+plt.xlabel("Year", fontsize=12)
+plt.ylim(0, 1.05)
+plt.axhline(1.0, color='grey', linestyle=':', alpha=0.5, label='Max Constraint (Social Rate)')
+plt.legend(loc='upper left', frameon=True)
+plt.grid(True, alpha=0.3)
+plt.tight_layout()
+ 
+plt.show()
+
+ 
+
+
+
+
+
+
+
+
+
